@@ -1,0 +1,4 @@
+interface:
+  display_name: "Scope Guard"
+  short_description: "Keep coding changes inside the user authorized scope"
+  default_prompt: "Use $scope-guard to make the smallest sufficient change and audit the final diff against my request."

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Anonymous Peer Review"
+  short_description: "Compare two anonymized analyses and surface shared blind spots"
+  default_prompt: "Use $anonymous-peer-review to compare these anonymized responses and return a claim-level peer review for the chair."

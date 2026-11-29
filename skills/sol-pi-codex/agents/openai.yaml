@@ -1,0 +1,6 @@
+interface:
+  display_name: "SoL-Pi for Codex (unofficial adaptation)"
+  short_description: "Batch known edit-plus-check steps, archive long logs, and verify quoted evidence"
+  default_prompt: "Use $sol-pi-codex for this coding task: batch known edits with their checks, archive long output, and verify key quotes."
+policy:
+  allow_implicit_invocation: true

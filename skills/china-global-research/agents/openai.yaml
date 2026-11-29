@@ -1,0 +1,4 @@
+interface:
+  display_name: "China + Global Research"
+  short_description: "Cross-check Chinese platforms and the international public web, with sources and coverage gaps stated"
+  default_prompt: "Use $china-global-research to run a cross-region study of this topic across Chinese platforms and the international public web."
