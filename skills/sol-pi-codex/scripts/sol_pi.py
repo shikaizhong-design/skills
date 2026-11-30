@@ -139,9 +139,9 @@ def run(args, root):
             except (ProcessLookupError, PermissionError):
                 pass
 
-    for signum in (signal.SIGINT, signal.SIGTERM):
-        previous[signum] = signal.signal(signum, stop)
     try:
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            previous[signum] = signal.signal(signum, stop)
         with open_new(capture) as output:
             try:
                 process = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT,
@@ -159,9 +159,12 @@ def run(args, root):
                         state = "completed"
                     except subprocess.TimeoutExpired:
                         stop(signal.SIGALRM, None)
-                        process.wait()
-                        code, state = 124, "timed_out"
-                    if interrupted in (signal.SIGINT, signal.SIGTERM):
+                        try:
+                            process.wait(timeout=5)
+                            code, state = 124, "timed_out"
+                        except subprocess.TimeoutExpired:
+                            code, state = 124, "kill_failed"
+                    if interrupted in (signal.SIGINT, signal.SIGTERM) and state != "kill_failed":
                         code, state = 128 + interrupted, "interrupted"
                 finally:
                     if process is not None and process.poll() is None:
@@ -169,7 +172,10 @@ def run(args, root):
                             os.killpg(process.pid, signal.SIGKILL)
                         except (ProcessLookupError, PermissionError):
                             pass
-                        process.wait()
+                        try:
+                            process.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            pass
                     process = None
         meta = seal(capture, folder, {"exit_code": code, "state": state})
         sealed = True
@@ -218,7 +224,7 @@ def verify(args, root):
     with open_regular(folder / "output.bin") as src:
         for index, quote in enumerate(quotes):
             offset, text = quote["offset"], quote["text"]
-            if type(offset) is not int or offset < 0 or not isinstance(text, str) or not text:
+            if type(offset) is not int or not 0 <= offset <= 2**63 - 1 or not isinstance(text, str) or not text:
                 raise ValueError("invalid quote offset or text")
             raw = text.encode("utf-8")
             if len(raw) > PAGE_MAX:

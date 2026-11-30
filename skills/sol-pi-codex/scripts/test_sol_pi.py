@@ -194,16 +194,53 @@ class ObservationsTest(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertFalse(output["verified"])
 
+        huge = dict(good, quotes=[{"offset": 2**64, "text": "alpha"}])
+        code, output = self.verify(huge)
+        self.assertNotEqual(code, 0)
+        self.assertFalse(output["verified"])
+
     def test_stop_tolerates_permission_error(self):
+        emitted = []
         fake_proc = types.SimpleNamespace(pid=999999, poll=lambda: None, wait=lambda timeout=None: 0)
         def popen_then_signal(*_args, **_kwargs):
             os.kill(os.getpid(), signal.SIGINT)
             return fake_proc
-        with mock.patch.object(sol_pi.subprocess, "Popen", side_effect=popen_then_signal), \
+        with mock.patch.object(sol_pi, "emit", side_effect=emitted.append), \
+             mock.patch.object(sol_pi.subprocess, "Popen", side_effect=popen_then_signal), \
              mock.patch.object(sol_pi.os, "killpg", side_effect=PermissionError("EPERM")) as kill_mock:
             code = sol_pi.run(types.SimpleNamespace(timeout=5, command=["echo", "ok"]), self.store)
         self.assertEqual(code, 128 + signal.SIGINT)
-        self.assertGreaterEqual(kill_mock.call_count, 1)
+        self.assertEqual(kill_mock.call_count, 2)
+        self.assertEqual(emitted[-1]["state"], "interrupted")
+
+    def test_timeout_kill_failed_when_post_kill_wait_times_out(self):
+        emitted = []
+        fake_proc = types.SimpleNamespace(
+            pid=999999,
+            poll=lambda: None,
+            wait=mock.Mock(side_effect=subprocess.TimeoutExpired(["sleep"], 5)),
+        )
+        with mock.patch.object(sol_pi, "emit", side_effect=emitted.append), \
+             mock.patch.object(sol_pi.subprocess, "Popen", return_value=fake_proc), \
+             mock.patch.object(sol_pi.os, "killpg", side_effect=PermissionError("EPERM")):
+            code = sol_pi.run(types.SimpleNamespace(timeout=1, command=["sleep", "10"]), self.store)
+        self.assertEqual(code, 124)
+        self.assertEqual(emitted[-1]["state"], "kill_failed")
+        self.assertEqual([call.kwargs.get("timeout") for call in fake_proc.wait.call_args_list], [1, 5, 5])
+
+    def test_stop_skips_killpg_when_process_already_exited(self):
+        emitted = []
+        fake_proc = types.SimpleNamespace(pid=999999, poll=lambda: 0, wait=lambda timeout=None: 0)
+        def popen_then_signal(*_args, **_kwargs):
+            os.kill(os.getpid(), signal.SIGINT)
+            return fake_proc
+        with mock.patch.object(sol_pi, "emit", side_effect=emitted.append), \
+             mock.patch.object(sol_pi.subprocess, "Popen", side_effect=popen_then_signal), \
+             mock.patch.object(sol_pi.os, "killpg") as kill_mock:
+            code = sol_pi.run(types.SimpleNamespace(timeout=5, command=["echo", "ok"]), self.store)
+        self.assertEqual(code, 128 + signal.SIGINT)
+        self.assertEqual(kill_mock.call_count, 0)
+        self.assertEqual(emitted[-1]["state"], "interrupted")
 
 
 if __name__ == "__main__":
