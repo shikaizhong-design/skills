@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -125,15 +126,17 @@ def run(args, root):
     capture = folder / "capture.tmp"
     process = None
     interrupted = None
+    sealed = False
     previous = {}
 
     def stop(signum, _frame):
         nonlocal interrupted
         interrupted = signum
-        if process is not None:
+        proc = process
+        if proc is not None and proc.poll() is None:
             try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
                 pass
 
     for signum in (signal.SIGINT, signal.SIGTERM):
@@ -150,27 +153,45 @@ def run(args, root):
                 if interrupted is not None:
                     stop(interrupted, None)
                 try:
-                    status = process.wait(timeout=args.timeout)
-                    code = status if status >= 0 else 128 - status
-                    state = "completed"
-                except subprocess.TimeoutExpired:
-                    stop(signal.SIGALRM, None)
-                    process.wait()
-                    code, state = 124, "timed_out"
-                if interrupted in (signal.SIGINT, signal.SIGTERM):
-                    code, state = 128 + interrupted, "interrupted"
+                    try:
+                        status = process.wait(timeout=args.timeout)
+                        code = status if status >= 0 else 128 - status
+                        state = "completed"
+                    except subprocess.TimeoutExpired:
+                        stop(signal.SIGALRM, None)
+                        process.wait()
+                        code, state = 124, "timed_out"
+                    if interrupted in (signal.SIGINT, signal.SIGTERM):
+                        code, state = 128 + interrupted, "interrupted"
+                finally:
+                    if process is not None and process.poll() is None:
+                        try:
+                            os.killpg(process.pid, signal.SIGKILL)
+                        except (ProcessLookupError, PermissionError):
+                            pass
+                        process.wait()
+                    process = None
         meta = seal(capture, folder, {"exit_code": code, "state": state})
-        capture.unlink()
+        sealed = True
+        capture.unlink(missing_ok=True)
         emit(receipt(root, handle, folder, meta))
         return code
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
+        if not sealed:
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 def pack(args, root):
     handle, folder = create_archive(root)
-    meta = seal(Path(args.path), folder, {"exit_code": None, "state": "imported"})
+    sealed = False
+    try:
+        meta = seal(Path(args.path), folder, {"exit_code": None, "state": "imported"})
+        sealed = True
+    finally:
+        if not sealed:
+            shutil.rmtree(folder, ignore_errors=True)
     emit(receipt(root, handle, folder, meta))
     return 0
 
@@ -194,14 +215,14 @@ def verify(args, root):
     quotes = data["quotes"]
     if not isinstance(quotes, list) or not 1 <= len(quotes) <= 100:
         raise ValueError("receipt requires 1 to 100 exact quotes")
-    for index, quote in enumerate(quotes):
-        offset, text = quote["offset"], quote["text"]
-        if type(offset) is not int or offset < 0 or not isinstance(text, str) or not text:
-            raise ValueError("invalid quote offset or text")
-        raw = text.encode("utf-8")
-        if len(raw) > PAGE_MAX:
-            raise ValueError("quote exceeds maximum byte length")
-        with open_regular(folder / "output.bin") as src:
+    with open_regular(folder / "output.bin") as src:
+        for index, quote in enumerate(quotes):
+            offset, text = quote["offset"], quote["text"]
+            if type(offset) is not int or offset < 0 or not isinstance(text, str) or not text:
+                raise ValueError("invalid quote offset or text")
+            raw = text.encode("utf-8")
+            if len(raw) > PAGE_MAX:
+                raise ValueError("quote exceeds maximum byte length")
             src.seek(offset)
             if src.read(len(raw)) != raw:
                 raise ValueError("quote %d does not match archived bytes" % index)

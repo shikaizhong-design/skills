@@ -9,9 +9,13 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
+from unittest import mock
 
 SCRIPT = Path(__file__).with_name("sol_pi.py")
+sys.path.insert(0, str(SCRIPT.parent))
+import sol_pi  # noqa: E402
 
 
 class ObservationsTest(unittest.TestCase):
@@ -164,6 +168,42 @@ class ObservationsTest(unittest.TestCase):
         code, output = self.cli("run", "--", str(self.root / "absent"))
         self.assertEqual(code, 127)
         self.assertEqual(output["state"], "launch_failed")
+
+    def test_failed_pack_and_seal_leave_no_partial_archive(self):
+        code, output = self.cli("pack", str(self.root / "does-not-exist.log"))
+        self.assertNotEqual(code, 0)
+        self.assertFalse(output["verified"])
+        self.assertEqual(list(self.store.iterdir()), [])
+
+        run_args = types.SimpleNamespace(timeout=5, command=[sys.executable, "-c", "print('hi')"])
+        with mock.patch.object(sol_pi, "seal", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                sol_pi.run(run_args, self.store)
+        self.assertEqual(list(self.store.iterdir()), [])
+
+    def test_verify_multiple_quotes_with_single_open_and_late_mismatch(self):
+        result = self.pack(b"alpha\nbeta\ngamma\n")
+        good = {"handle": result["handle"], "sha256": result["sha256"],
+                "quotes": [{"offset": 0, "text": "alpha"}, {"offset": 6, "text": "beta"}, {"offset": 11, "text": "gamma"}]}
+        code, verified = self.verify(good)
+        self.assertEqual(code, 0)
+        self.assertEqual(verified["quotes_verified"], 3)
+
+        bad = dict(good, quotes=[{"offset": 0, "text": "alpha"}, {"offset": 11, "text": "WRONG"}])
+        code, output = self.verify(bad)
+        self.assertNotEqual(code, 0)
+        self.assertFalse(output["verified"])
+
+    def test_stop_tolerates_permission_error(self):
+        fake_proc = types.SimpleNamespace(pid=999999, poll=lambda: None, wait=lambda timeout=None: 0)
+        def popen_then_signal(*_args, **_kwargs):
+            os.kill(os.getpid(), signal.SIGINT)
+            return fake_proc
+        with mock.patch.object(sol_pi.subprocess, "Popen", side_effect=popen_then_signal), \
+             mock.patch.object(sol_pi.os, "killpg", side_effect=PermissionError("EPERM")) as kill_mock:
+            code = sol_pi.run(types.SimpleNamespace(timeout=5, command=["echo", "ok"]), self.store)
+        self.assertEqual(code, 128 + signal.SIGINT)
+        self.assertGreaterEqual(kill_mock.call_count, 1)
 
 
 if __name__ == "__main__":
